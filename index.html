@@ -13,10 +13,18 @@
   body { position: fixed; inset: 0; -webkit-text-size-adjust: 100%; touch-action: none; }
   canvas { position: absolute; display: block; touch-action: none; cursor: none;
            -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #tiltBtn { position: fixed; z-index: 2; display: none; place-items: center; padding: 0;
+             right: calc(6px + env(safe-area-inset-right)); bottom: calc(6px + env(safe-area-inset-bottom));
+             width: 34px; height: 34px; border-radius: 8px; cursor: pointer; touch-action: manipulation;
+             background: rgba(255,255,255,0.12); border: 1.5px solid rgba(169,201,195,0.55); color: #e6f0ec; }
+  #tiltBtn[aria-pressed="false"] { color: #a9c9c3; background: transparent; }
+  #tiltBtn svg { width: 24px; height: 24px; }
+  body.touch #tiltBtn { display: grid; }
 </style>
 </head>
 <body>
 <canvas id="cv" aria-label="Don't Drop the Ball game"></canvas>
+<button id="tiltBtn" type="button" aria-label="Tilt control" aria-pressed="true"></button>
 <script>
 'use strict';
 // JavaScript port of "Don't Drop The Ball!" (Bamboo Math Co Ltd, Flash 8 / ActionScript 2, 2007).
@@ -63,10 +71,31 @@ function enableTilt() {
       .catch(() => {});
   } else addEventListener('deviceorientation', onOrient);
 }
+// Tilt on/off button (touch screens only). Icon: reversed angle sign (flat bottom, diagonal NW→SE) = on; closed = off.
+let tiltOn = true;
+const TILT_ICON_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6L20 18H4"/></svg>';
+const TILT_ICON_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15.5L20 18H4"/></svg>';
+const tiltBtn = document.getElementById('tiltBtn');
+function showTiltBtn() {
+  tiltBtn.innerHTML = tiltOn ? TILT_ICON_ON : TILT_ICON_OFF;
+  tiltBtn.setAttribute('aria-pressed', String(tiltOn));
+  tiltBtn.setAttribute('aria-label', tiltOn ? 'Tilt on (tap to turn off)' : 'Tilt off (tap to turn on)');
+}
+tiltBtn.addEventListener('click', e => {
+  e.stopPropagation();
+  tiltOn = !tiltOn;
+  if (tiltOn) { enableTilt(); calibrateTilt(); }   // the tap is a user gesture, so iOS can ask for motion access here
+  showTiltBtn(); tiltBtn.blur();
+});
+['pointerdown', 'pointerup', 'touchstart'].forEach(t => tiltBtn.addEventListener(t, e => e.stopPropagation()));
+showTiltBtn();
+if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch');
+
 function tiltAccel() {
-  if (!tilt.have) return [0, 0];
+  if (!tilt.have || !tiltOn) return [0, 0];
   const dz = v => Math.abs(v) < TILT_DEADZONE ? 0 : v - Math.sign(v) * TILT_DEADZONE;
-  return [dz(tilt.gx - tilt.bx) * TILT_ACCEL, dz(tilt.gy - tilt.by) * TILT_ACCEL];
+  const sx = dz(tilt.gx - tilt.bx) * TILT_ACCEL, sy = dz(tilt.gy - tilt.by) * TILT_ACCEL;   // screen directions
+  return rot ? [sy, -sx] : [sx, sy];                                                          // -> tray directions
 }
 
 // ---------- assets ----------
@@ -104,28 +133,60 @@ const rnd = n => Math.floor(Math.random() * n);
 
 // ---------- canvas / scaling ----------
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
-let scale = 1, offX = 0, offY = 0, dpr = 1;
-// Small screens: show only the pan floor and its top rim (HUD moves onto the rim), so the play area is ~40% bigger.
+let scale = 1, offX = 0, offY = 0, dpr = 1, W = 0, H = 0;
+// Small screens: show only the pan floor and its top rim, so the play area is ~40% bigger.
 const FULL_VIEW = { x: 0, y: 0, w: backW, h: backH };
 const COMPACT_VIEW = { x: 45, y: 110, w: 596, h: 422 };
 let V = FULL_VIEW, compact = false;
+// The tray turns 90° (clockwise: its top edge goes to the right) whenever that fits the window better.
+// Turned, the score line sits above the tray and the sound note below it, in screen space.
+let rot = false;
+const ROT_TOP = 46, ROT_BOTTOM = 46;   // bottom strip also holds the tilt button
+function fitFor(r) {
+  const aw = W, ah = r ? H - ROT_TOP - ROT_BOTTOM : H;
+  const fw = r ? backH : backW, fh = r ? backW : backH;
+  const kFull = Math.min(aw / fw, ah / fh);
+  if (kFull >= 0.9) return { r, view: FULL_VIEW, k: kFull };
+  const cw = r ? COMPACT_VIEW.h : COMPACT_VIEW.w, ch = r ? COMPACT_VIEW.w : COMPACT_VIEW.h;
+  return { r, view: COMPACT_VIEW, k: Math.min(aw / cw, ah / ch) };
+}
 function resize() {
   dpr = window.devicePixelRatio || 1;
-  const w = innerWidth, h = innerHeight;
-  compact = Math.min(w / backW, h / backH) < 0.9;
-  V = compact ? COMPACT_VIEW : FULL_VIEW;
-  scale = Math.min(w / V.w, h / V.h);
-  const cw = V.w * scale, ch = V.h * scale;
-  offX = (w - cw) / 2; offY = (h - ch) / 2;
-  Object.assign(cv.style, { left: offX + 'px', top: offY + 'px', width: cw + 'px', height: ch + 'px' });
-  cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+  W = innerWidth; H = innerHeight;
+  const a = fitFor(false), b = fitFor(true), f = b.k > a.k ? b : a;
+  const wasRot = rot;
+  rot = f.r; V = f.view; compact = V === COMPACT_VIEW; scale = f.k;
+  const bw = (rot ? V.h : V.w) * scale, bh = (rot ? V.w : V.h) * scale;
+  offX = (W - bw) / 2;
+  offY = rot ? ROT_TOP + (H - ROT_TOP - ROT_BOTTOM - bh) / 2 : (H - bh) / 2;
+  Object.assign(cv.style, { left: '0px', top: '0px', width: W + 'px', height: H + 'px' });
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  if (wasRot !== rot) calibrateTilt();
 }
-addEventListener('resize', resize); resize();
+addEventListener('resize', resize);
+if (screen.orientation) screen.orientation.addEventListener('change', () => setTimeout(resize, 50));
+resize();
+// field <-> screen (CSS px)
+function toScreen(fx, fy) {
+  return rot ? [offX + (V.y + V.h - fy) * scale, offY + (fx - V.x) * scale]
+             : [offX + (fx - V.x) * scale, offY + (fy - V.y) * scale];
+}
+function fromScreen(sx, sy) {
+  return rot ? [V.x + (sy - offY) / scale, V.y + V.h - (sx - offX) / scale]
+             : [V.x + (sx - offX) / scale, V.y + (sy - offY) / scale];
+}
+function worldTransform() {
+  const k = scale * dpr;
+  if (rot) ctx.setTransform(0, k, -k, 0, (offX + (V.y + V.h) * scale) * dpr, (offY - V.x * scale) * dpr);
+  else ctx.setTransform(k, 0, 0, k, (offX - V.x * scale) * dpr, (offY - V.y * scale) * dpr);
+}
 
 // ---------- input ----------
 const mouse = { x: panCenterX, y: panMinY - 60 };
-const toField = e => [(e.clientX - offX) / scale + V.x, (e.clientY - offY) / scale + V.y];
-const soundHit = (x, y) => compact ? (x > 470 && y < panMinY - 2) : (x > 505 && x < 697 && y > 8 && y < 50);
+const toField = e => fromScreen(e.clientX, e.clientY);
+let soundRect = [0, 0, 0, 0];     // screen rect of the sound note, set when drawn
+const soundHit = e => e.clientX >= soundRect[0] && e.clientX <= soundRect[0] + soundRect[2] &&
+                      e.clientY >= soundRect[1] && e.clientY <= soundRect[1] + soundRect[3];
 let touchId = null, touchLast = null;
 
 cv.addEventListener('pointermove', e => {
@@ -142,21 +203,20 @@ cv.addEventListener('pointerdown', e => {
   if (e.pointerType === 'mouse') {
     unlockAudio();
     mouse.x = x; mouse.y = y;
-    if (soundHit(x, y)) { toggleSound(); return; }
+    if (soundHit(e)) { toggleSound(); return; }
     onMouseDown();
     return;
   }
   if (touchId !== null) return;
   touchId = e.pointerId; touchLast = [x, y];
-  if (game.eventState !== 11 && !soundHit(x, y)) { mouse.x = x; mouse.y = y; }
+  if (game.eventState !== 11 && !soundHit(e)) { mouse.x = x; mouse.y = y; }
 });
 const endTouch = e => {
   if (e.pointerId !== touchId) return;
   touchId = null;
   if (e.type === 'pointercancel') return;
   unlockAudio(); enableTilt();                  // pointerup on touch counts as a user gesture (iOS permission / audio)
-  const [x, y] = toField(e);
-  if (soundHit(x, y) && game.eventState !== 11) { toggleSound(); return; }
+  if (soundHit(e) && game.eventState !== 11) { toggleSound(); return; }
   if (game.eventState !== 11) onMouseDown();    // place marble: drag to position, lift to start
 };
 cv.addEventListener('pointerup', endTouch);
@@ -419,15 +479,13 @@ const INTRO = {   // per-frame positions decoded from the original intro timelin
 };
 const titleSize = { dont: [243, 101], drop: [249, 100], theball: [495 * 1.194, 110 * 1.194] };
 
-function drawIntro() {
-  if (compact) {     // intro keeps the full 700x570 frame, fitted into the canvas
-    const s = Math.min(V.w / backW, V.h / backH) * scale * dpr;
-    ctx.fillStyle = '#c9d3b0'; ctx.fillRect(V.x, V.y, V.w, V.h);
-    ctx.setTransform(s, 0, 0, s, (cv.width - backW * s) / 2, (cv.height - backH * s) / 2);
-  }
+function drawIntro() {     // intro always upright, the whole 700x570 frame fitted to the window
+  const s = Math.min(W / backW, H / backH);
+  ctx.setTransform(s * dpr, 0, 0, s * dpr, (W - backW * s) / 2 * dpr, (H - backH * s) / 2 * dpr);
   ctx.drawImage(IMG.bamboo, 0, 0, 700, 571);
   const lw = 558 * 0.624, lh = 218 * 0.624;
   ctx.drawImage(IMG.logo, 366.95 - lw / 2, 137.95 - lh / 2, lw, lh);
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, backW, backH); ctx.clip();
   for (const k of ['dont', 'drop', 'theball']) {
     const [f0, ys, xs] = INTRO[k];
     if (introFrame < f0) continue;
@@ -435,6 +493,7 @@ function drawIntro() {
     const x = xs ? xs[i] : 57.05, y = ys[i];
     ctx.drawImage(IMG[k], x, y, titleSize[k][0], titleSize[k][1]);
   }
+  ctx.restore();
 }
 
 function drawMarble(x, y, sc, glow) {
@@ -454,22 +513,36 @@ function lines(text, cx, top, size, lh, color = '#003333') {
   ctx.fillStyle = color; ctx.font = size + 'px Arial, Helvetica, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
   text.split('\n').forEach((l, i) => ctx.fillText(l.trim(), cx, top + i * lh));
 }
+function upright(fx, fy) {   // draw upright (never turned with the tray), centred on a tray point, in tray units
+  let [sx, sy] = toScreen(fx, fy);
+  if (rot) {                  // turned tray: keep the boxes' original screen layout (stacked top to bottom) instead
+    const bw = V.h * scale, bh = V.w * scale;
+    sx = offX + bw / 2 + Math.max(-1, Math.min(1, (fx - panCenterX) / 200)) * Math.max(0, bw / 2 - 160 * scale);
+    sy = offY + bh / 2 + (fy - panCenterY) * scale * 1.25;
+  }
+  ctx.setTransform(scale * dpr, 0, 0, scale * dpr, sx * dpr, sy * dpr);
+}
 function drawText(t) {
   if (t.kind === 'place') {           // box at (350,210), scaled 1.119 x 1.667
-    const long = !t.text.includes('\n');
-    box(350 - 173.5, 210 - 41, 350 + 173.5, 210 + 39);
-    if (long) { ctx.font = '28px Arial'; wrapCenter(t.text, 350, 210 - 32, 330, 28, 33); }
-    else lines(t.text, 350, 210 - 32, 28, 33);
+    upright(350, 210);
+    box(-173.5, -41, 173.5, 39);
+    if (!t.text.includes('\n')) { ctx.font = '28px Arial'; wrapCenter(t.text, 0, -32, 330, 28, 33); }
+    else lines(t.text, 0, -32, 28, 33);
   } else if (t.kind === 'need') {     // box at (350,420)
-    box(350 - 155, 421, 350 + 155, 469);
-    lines(t.text, 350, 427, 15, 18);
+    upright(350, 445);
+    box(-155, -24, 155, 24);
+    lines(t.text, 0, -18, 15, 18);
   } else if (t.kind === 'hint') {     // box at (349,420), scaled 1 x 0.646
-    box(349 - 155, 420 - 30, 349 + 155, 420 + 1);
-    lines(t.text, 349, 420 - 26, 20, 24);
+    upright(349, 405);
+    box(-155, -15, 155, 16);
+    lines(t.text, 0, -11, 20, 24);
   } else if (t.kind === 'overHole') { // box at (100, panCenterY-40)
-    const y0 = panCenterY - 40;
-    box(101, y0, 231, y0 + 73);
-    lines(t.text, 166, y0 + 6, 17, 20);
+    if (rot) {               // turned: just left of the hole on screen
+      const [hx, hy] = toScreen(panCenterX, panCenterY);
+      ctx.setTransform(scale * dpr, 0, 0, scale * dpr, (hx - 114 * scale) * dpr, hy * dpr);
+    } else upright(166, panCenterY - 3.5);
+    box(-65, -36.5, 65, 36.5);
+    lines(t.text, 0, -30.5, 17, 20);
   }
 }
 function wrapCenter(text, cx, top, maxW, size, lh) {
@@ -477,39 +550,62 @@ function wrapCenter(text, cx, top, maxW, size, lh) {
   for (const w of words) { const t = cur ? cur + ' ' + w : w; if (ctx.measureText(t).width > maxW && cur) { out.push(cur); cur = w; } else cur = t; }
   out.push(cur); lines(out.join('\n'), cx, top, size, lh);
 }
-function drawHud() {
-  const cols = [['level', hud.level, 88], ['time left', hud.time, 173], ['balls left', hud.count, 245],
-                ['level score', hud.levelscore, 319], ['total score', hud.score, 393]];
-  if (compact) {     // on the pan's dark top rim: light text, shifted right to clear the rim's rounded corner
-    for (const [label, val, cx0] of cols) {
-      const cx = cx0 + 20;
+function rectToScreen(x0, y0, x1, y1) {
+  const [ax, ay] = toScreen(x0, y0), [bx, by] = toScreen(x1, y1);
+  return [Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)];
+}
+function soundLabel() { return (isTouch ? 'tap here to' : 'press <space> to') + '\n turn sound ' + (SoundOnQ ? 'off' : 'on'); }
+const hudCols = () => [['level', hud.level], ['time left', hud.time], ['balls left', hud.count],
+                       ['level score', hud.levelscore], ['total score', hud.score]];
+
+function drawHudAndSound() {   // tray upright: drawn in tray coordinates, on the leaves (full) or the dark rim (compact)
+  worldTransform();
+  const xs = [88, 173, 245, 319, 393];
+  hudCols().forEach(([label, val], i) => {
+    if (!hud.show) return;
+    if (compact) {
+      const cx = xs[i] + 20;
       lines(label, cx, V.y + 2, 11, 12, '#a9c9c3');
       if (label === 'level score' && LH.loser) { ctx.font = 'bold 19px Arial'; ctx.fillStyle = '#ff6b5e'; ctx.fillText(val, cx, V.y + 13); }
       else lines(val, cx, V.y + 13, 19, 20, '#e6f0ec');
+    } else {
+      lines(label, xs[i], 14, 12, 14, '#005555');
+      if (label === 'level score' && LH.loser) { ctx.font = 'bold 24px Arial'; ctx.fillStyle = '#bb2222'; ctx.fillText(val, xs[i], 27); }
+      else lines(val, xs[i], 28, 22, 24);
     }
-    return;
-  }
-  for (const [label, val, cx] of cols) {
-    lines(label, cx, 14, 12, 14, '#005555');
-    if (label === 'level score' && LH.loser) { ctx.font = 'bold 24px Arial'; ctx.fillStyle = '#bb2222'; ctx.fillText(val, cx, 27); }
-    else lines(val, cx, 28, 22, 24);
-  }
+  });
+  if (compact) { lines(soundLabel(), 560, V.y + 4, 11, 13, '#a9c9c3'); soundRect = rectToScreen(470, V.y, V.x + V.w, panMinY - 2); }
+  else { lines(soundLabel(), 601, 17, 12, 14); soundRect = rectToScreen(505, 8, 697, 50); }
 }
-function drawSoundText() {
-  const how = isTouch ? 'tap here to' : 'press <space> to';
-  if (compact) lines(how + '\n turn sound ' + (SoundOnQ ? 'off' : 'on'), 560, V.y + 4, 11, 13, '#a9c9c3');
-  else lines(how + '\n turn sound ' + (SoundOnQ ? 'off' : 'on'), 601, 17, 12, 14);
+
+function drawHudAndSoundTurned() {   // tray turned: score line above the tray, sound note below it, in screen px
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const bw = V.h * scale, bh = V.w * scale;
+  if (hud.show) hudCols().forEach(([label, val], i) => {
+    const cx = offX + bw * (i + 0.5) / 5;
+    lines(label, cx, offY - 42, 12, 14, '#a9c9c3');
+    if (label === 'level score' && LH.loser) { ctx.font = 'bold 20px Arial'; ctx.fillStyle = '#ff6b5e'; ctx.fillText(val, cx, offY - 27); }
+    else lines(val, cx, offY - 27, 20, 22, '#e6f0ec');
+  });
+  const txt = soundLabel().replace('\n', ''), y = offY + bh + 8;
+  lines(txt, W / 2, y, 13, 15, '#a9c9c3');
+  const tw = ctx.measureText(txt).width;
+  soundRect = [W / 2 - tw / 2 - 12, y - 8, tw + 24, 32];
 }
 
 function draw() {
-  ctx.setTransform(scale * dpr, 0, 0, scale * dpr, -V.x * scale * dpr, -V.y * scale * dpr);
-  ctx.clearRect(V.x, V.y, V.w, V.h);
-  if (game.eventState === -1) { drawIntro(); return; }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (game.eventState === -1) { soundRect = [0, 0, 0, 0]; drawIntro(); return; }
+  ctx.save();
+  worldTransform();
+  ctx.beginPath(); ctx.rect(V.x, V.y, V.w, V.h); ctx.clip();
   ctx.drawImage(IMG.sky, sky.x, sky.y);
   ctx.drawImage(IMG.pan, 0, 0);
-  drawSoundText();
-  if (hud.show) drawHud();
+  ctx.restore();
+  if (rot) drawHudAndSoundTurned(); else drawHudAndSound();
   for (const k of ['need', 'place', 'hint', 'overHole']) if (texts[k]) drawText(texts[k]);
+  worldTransform();
   for (let i = balls.length - 1; i >= 0; i--) {
     const b = balls[i];
     if (b.vanished) continue;

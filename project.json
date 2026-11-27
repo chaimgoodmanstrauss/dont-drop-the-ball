@@ -2,7 +2,7 @@
   "name": "Don't Drop the Ball",
   "cat": "Toys",
   "icon": "rings",
-  "desc": "Keep the swirling balls out of the hole. JavaScript port of the 2007 Bamboo Math Flash game; tilt to play on phones and tablets.",
+  "desc": "Keep the swirling balls out of the hole.",
   "path": "dont-drop-the-ball/",
   "live": true,
   "img": "icons/dont-drop-the-ball.jpg"
