@@ -13,18 +13,23 @@
   body { position: fixed; inset: 0; -webkit-text-size-adjust: 100%; touch-action: none; }
   canvas { position: absolute; display: block; touch-action: none; cursor: none;
            -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  #tiltBtn { position: fixed; z-index: 2; display: none; place-items: center; padding: 0;
-             right: calc(6px + env(safe-area-inset-right)); bottom: calc(6px + env(safe-area-inset-bottom));
-             width: 34px; height: 34px; border-radius: 8px; cursor: pointer; touch-action: manipulation;
+  /* Sound + tilt buttons sit at the right end of the score row; placed by placeHudButtons(). */
+  #hudBtns { position: fixed; z-index: 2; display: none; gap: 8px; align-items: center; }
+  #hudBtns.show { display: flex; }
+  #hudBtns button { display: grid; place-items: center; padding: 0; width: var(--b, 34px); height: var(--b, 34px);
+             border-radius: 8px; cursor: pointer; touch-action: manipulation;
              background: rgba(255,255,255,0.12); border: 1.5px solid rgba(169,201,195,0.55); color: #e6f0ec; }
-  #tiltBtn[aria-pressed="false"] { color: #a9c9c3; background: transparent; }
-  #tiltBtn svg { width: 24px; height: 24px; }
-  body.touch #tiltBtn { display: grid; }
+  #hudBtns button[aria-pressed="false"] { color: #a9c9c3; background: transparent; }
+  #hudBtns.light button { color: #005555; border-color: rgba(0,85,85,0.5); background: rgba(255,255,255,0.35); }
+  #hudBtns.light button[aria-pressed="false"] { color: #3d7a7a; background: transparent; }
+  #hudBtns svg { width: 70%; height: 70%; }
+  #tiltBtn { display: none !important; }
+  /* tilt button hidden for now (tilt off by default); to bring it back: body.touch #tiltBtn { display: grid !important; } */
 </style>
 </head>
 <body>
 <canvas id="cv" aria-label="Don't Drop the Ball game"></canvas>
-<button id="tiltBtn" type="button" aria-label="Tilt control" aria-pressed="true"></button>
+<div id="hudBtns"><button id="soundBtn" type="button" aria-label="Sound" aria-pressed="false"></button><button id="tiltBtn" type="button" aria-label="Tilt control" aria-pressed="true"></button></div>
 <script>
 'use strict';
 // JavaScript port of "Don't Drop The Ball!" (Bamboo Math Co Ltd, Flash 8 / ActionScript 2, 2007).
@@ -39,23 +44,42 @@ const ballRadius = 25, ballRadiusSquared = ballRadius * ballRadius;
 const minInitialSpeed = 1, maxInitialSpeed = 3, maxSpeed = 10, maxSpeedSquared = maxSpeed * maxSpeed;
 const skyMaxX = panCenterX - holeRadius - 2, skyMinX = panCenterX + holeRadius - skyW + 2;
 const skyMaxY = panCenterY - holeRadius - 2, skyMinY = panCenterY + holeRadius - skyH + 2;
-const maxLevels = 10;
-const levelTimeOut = [0, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20];
-const levelNumBalls = [0, 10, 12, 14, 16, 18, 20, 22, 24, 26, 29];
-const levelNumBallsToProgress = [0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
-const levelGravity = [0, 0.4, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.4, 1.6, 1.8, 2];
+// Levels 1-3 are an easier warm-up ramp added in the port; level 4 on is the original game's level 1 on.
+const maxLevels = 13;
+const levelTimeOut = [0, 6, 10, 15, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20];
+const levelNumBalls = [0, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 29];
+const levelNumBallsToProgress = [0, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+const levelGravity = [0, 0.25, 0.3, 0.35, 0.4, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.4, 1.6, 1.8, 2];
 const drainingGravity = 10;
 const STEP = 1000 / 30;
 
 // ---------- tilt (new: phones / tablets) ----------
-const TILT_ACCEL = 0.35;   // px/step² per unit of sin(tilt)
-const TILT_DEADZONE = 0.03;
+// Realistic rolling: a solid steel ball rolling without slipping accelerates at (5/7)·g·sin(tilt).
+// Scale: the pan floor (~586 field units incl. the ball) is taken as a 30 cm tray, so the balls are ~25 mm bearings.
+const UNITS_PER_M = 586 / 0.30, G_STEP = (9.81 / 3) * UNITS_PER_M / (30 * 30);   // g in field units per step², at 1/3 strength (felt better)
+const TILT_ACCEL = (5 / 7) * G_STEP;   // ≈ 5 units/step² per unit of sin(tilt)
+const TILT_DEADZONE = 0.01;            // ~0.6°: hand jitter
+const TILT_ROLL_RESIST = 0;           // none: on a level tray the balls keep their momentum
+const TILT_WALL_BOUNCE = 0.6;          // fraction of speed kept bouncing off the pan wall
+const TILT_MAX_SPEED = 24;             // units/step (≈ 37 cm/s); keeps balls from tunnelling through each other
 const tilt = { have: false, gx: 0, gy: 0, bx: 0, by: 0 };   // current & baseline downhill vector (screen coords)
+// How far the screen is turned from the device's natural orientation (0/90/180/270, counter-clockwise device turn).
+// iOS browsers can report screen.orientation.angle that disagrees with the real rotation (balls then roll 90° off),
+// so prefer WebKit's window.orientation there, and reject any value whose portrait/landscape disagrees with the window.
+function screenAngle() {
+  const norm = a => ((Math.round(a / 90) * 90) % 360 + 360) % 360;
+  const cands = [];
+  if (typeof window.orientation === 'number') cands.push(norm(window.orientation));
+  if (screen.orientation && typeof screen.orientation.angle === 'number') cands.push(norm(screen.orientation.angle));
+  const landscape = innerWidth > innerHeight;              // phones and iPads are portrait in their natural orientation
+  const fits = a => (a % 180 !== 0) === landscape;
+  return cands.find(fits) ?? cands[0] ?? 0;
+}
 function onOrient(e) {
   if (e.beta == null || e.gamma == null) return;
   const b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180;
   const dx = Math.sin(g) * Math.cos(b), dy = Math.sin(b);       // downhill, device coords (y toward device bottom)
-  const ang = ((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0) * Math.PI / 180;
+  const ang = screenAngle() * Math.PI / 180;
   tilt.gx = dx * Math.cos(ang) + dy * Math.sin(ang);
   tilt.gy = -dx * Math.sin(ang) + dy * Math.cos(ang);
   if (!tilt.have) { tilt.have = true; calibrateTilt(); }
@@ -71,10 +95,10 @@ function enableTilt() {
       .catch(() => {});
   } else addEventListener('deviceorientation', onOrient);
 }
-// Tilt on/off button (touch screens only). Icon: reversed angle sign (flat bottom, diagonal NW→SE) = on; closed = off.
-let tiltOn = true;
-const TILT_ICON_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6L20 18H4"/></svg>';
-const TILT_ICON_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15.5L20 18H4"/></svg>';
+// Tilt on/off button (touch screens only). Icon: reversed angle sign (flat bottom, diagonal NW→SE) with a ball on the slope = on; two parallel level lines with a ball on top = off.
+let tiltOn = false;   // tilt off by default; its button is hidden
+const TILT_ICON_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6L20 18H4"/><circle cx="11" cy="6.6" r="2.6" fill="currentColor" stroke="none"/></svg>';
+const TILT_ICON_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5H20M4 17H20"/><circle cx="12" cy="9.8" r="2.6" fill="currentColor" stroke="none"/></svg>';
 const tiltBtn = document.getElementById('tiltBtn');
 function showTiltBtn() {
   tiltBtn.innerHTML = tiltOn ? TILT_ICON_ON : TILT_ICON_OFF;
@@ -91,8 +115,9 @@ tiltBtn.addEventListener('click', e => {
 showTiltBtn();
 if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch');
 
+const tiltActive = () => tilt.have && tiltOn;
 function tiltAccel() {
-  if (!tilt.have || !tiltOn) return [0, 0];
+  if (!tiltActive()) return [0, 0];
   const dz = v => Math.abs(v) < TILT_DEADZONE ? 0 : v - Math.sign(v) * TILT_DEADZONE;
   const sx = dz(tilt.gx - tilt.bx) * TILT_ACCEL, sy = dz(tilt.gy - tilt.by) * TILT_ACCEL;   // screen directions
   return rot ? [sy, -sx] : [sx, sy];                                                          // -> tray directions
@@ -139,9 +164,9 @@ const FULL_VIEW = { x: 0, y: 0, w: backW, h: backH };
 const COMPACT_VIEW = { x: 45, y: 110, w: 596, h: 422 };
 let V = FULL_VIEW, compact = false;
 // The tray turns 90° (clockwise: its top edge goes to the right) whenever that fits the window better.
-// Turned, the score line sits above the tray and the sound note below it, in screen space.
+// Turned, the score line (with the sound/tilt buttons) sits above the tray, in screen space.
 let rot = false;
-const ROT_TOP = 46, ROT_BOTTOM = 46;   // bottom strip also holds the tilt button
+const ROT_TOP = 46, ROT_BOTTOM = 8;    // top strip holds the score row and the sound/tilt buttons
 function fitFor(r) {
   const aw = W, ah = r ? H - ROT_TOP - ROT_BOTTOM : H;
   const fw = r ? backH : backW, fh = r ? backW : backH;
@@ -152,7 +177,11 @@ function fitFor(r) {
 }
 function resize() {
   dpr = window.devicePixelRatio || 1;
-  W = innerWidth; H = innerHeight;
+  // iPad Chrome can report stale or toolbar-inclusive innerWidth/innerHeight; use the smallest
+  // trustworthy measure of what is actually visible.
+  const r = document.body.getBoundingClientRect(), vv = window.visualViewport;
+  W = Math.round(Math.min(innerWidth, r.width || innerWidth, vv ? vv.width * vv.scale : Infinity));
+  H = Math.round(Math.min(innerHeight, r.height || innerHeight, vv ? vv.height * vv.scale : Infinity));
   const a = fitFor(false), b = fitFor(true), f = b.k > a.k ? b : a;
   const wasRot = rot;
   rot = f.r; V = f.view; compact = V === COMPACT_VIEW; scale = f.k;
@@ -163,9 +192,15 @@ function resize() {
   cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
   if (wasRot !== rot) calibrateTilt();
 }
-addEventListener('resize', resize);
-if (screen.orientation) screen.orientation.addEventListener('change', () => setTimeout(resize, 50));
-resize();
+// Re-measure a few times after a change: iOS browsers settle their viewport size late.
+function resizeSoon() { resize(); [60, 250, 600].forEach(t => setTimeout(resize, t)); }
+addEventListener('resize', resizeSoon);
+addEventListener('orientationchange', resizeSoon);
+addEventListener('pageshow', resizeSoon);
+if (window.visualViewport) visualViewport.addEventListener('resize', resizeSoon);
+if (screen.orientation) screen.orientation.addEventListener('change', resizeSoon);
+if (window.ResizeObserver) new ResizeObserver(() => resize()).observe(document.body);
+resizeSoon();
 // field <-> screen (CSS px)
 function toScreen(fx, fy) {
   return rot ? [offX + (V.y + V.h - fy) * scale, offY + (fx - V.x) * scale]
@@ -184,9 +219,6 @@ function worldTransform() {
 // ---------- input ----------
 const mouse = { x: panCenterX, y: panMinY - 60 };
 const toField = e => fromScreen(e.clientX, e.clientY);
-let soundRect = [0, 0, 0, 0];     // screen rect of the sound note, set when drawn
-const soundHit = e => e.clientX >= soundRect[0] && e.clientX <= soundRect[0] + soundRect[2] &&
-                      e.clientY >= soundRect[1] && e.clientY <= soundRect[1] + soundRect[3];
 let touchId = null, touchLast = null;
 
 cv.addEventListener('pointermove', e => {
@@ -203,20 +235,18 @@ cv.addEventListener('pointerdown', e => {
   if (e.pointerType === 'mouse') {
     unlockAudio();
     mouse.x = x; mouse.y = y;
-    if (soundHit(e)) { toggleSound(); return; }
     onMouseDown();
     return;
   }
   if (touchId !== null) return;
   touchId = e.pointerId; touchLast = [x, y];
-  if (game.eventState !== 11 && !soundHit(e)) { mouse.x = x; mouse.y = y; }
+  if (game.eventState !== 11) { mouse.x = x; mouse.y = y; }
 });
 const endTouch = e => {
   if (e.pointerId !== touchId) return;
   touchId = null;
   if (e.type === 'pointercancel') return;
-  unlockAudio(); enableTilt();                  // pointerup on touch counts as a user gesture (iOS permission / audio)
-  if (soundHit(e) && game.eventState !== 11) { toggleSound(); return; }
+  unlockAudio(); if (tiltOn) enableTilt();      // pointerup on touch counts as a user gesture (iOS permission / audio)
   if (game.eventState !== 11) onMouseDown();    // place marble: drag to position, lift to start
 };
 cv.addEventListener('pointerup', endTouch);
@@ -227,7 +257,36 @@ addEventListener('touchend', unlockAudio, { passive: true });
 addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); unlockAudio(); toggleSound(); }
 });
-function toggleSound() { SoundOnQ = !SoundOnQ; if (SoundOnQ) unlockAudio(); }
+function toggleSound() { SoundOnQ = !SoundOnQ; if (SoundOnQ) unlockAudio(); showSoundBtn(); }
+// Sound on/off button: speaker with waves = on, speaker with a cross = off.
+const SOUND_ICON_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z" fill="currentColor"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6M18.3 6.6a7.6 7.6 0 0 1 0 10.8"/></svg>';
+const SOUND_ICON_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z" fill="currentColor"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5"/></svg>';
+const soundBtn = document.getElementById('soundBtn');
+function showSoundBtn() {
+  soundBtn.innerHTML = SoundOnQ ? SOUND_ICON_ON : SOUND_ICON_OFF;
+  soundBtn.setAttribute('aria-pressed', String(SoundOnQ));
+  soundBtn.setAttribute('aria-label', SoundOnQ ? 'Sound on (tap or space to turn off)' : 'Sound off (tap or space to turn on)');
+}
+soundBtn.addEventListener('click', e => { e.stopPropagation(); unlockAudio(); toggleSound(); soundBtn.blur(); });
+['pointerdown', 'pointerup', 'touchstart'].forEach(t => soundBtn.addEventListener(t, e => e.stopPropagation()));
+showSoundBtn();
+// Put the button group, centred, in screen rect [x, y, w, h] (CSS px); light = drawn on the pale leaves.
+const hudBtns = document.getElementById('hudBtns');
+let hudBtnsKey = '';
+function placeHudButtons(rect, light) {
+  if (!rect) { if (hudBtnsKey !== 'off') { hudBtns.classList.remove('show'); hudBtnsKey = 'off'; } return; }
+  const n = 1, gap = 8;                          // sound only (tilt button hidden)
+  const b = Math.round(Math.max(26, Math.min(40, rect[3] * 0.9, (rect[2] - gap) / n)));
+  const gw = n * b + (n - 1) * gap;
+  const x = Math.round(rect[0] + (rect[2] - gw) / 2), y = Math.round(rect[1] + (rect[3] - b) / 2);
+  const key = [x, y, b, light].join();
+  if (key === hudBtnsKey) return;
+  hudBtnsKey = key;
+  Object.assign(hudBtns.style, { left: x + 'px', top: y + 'px', gap: gap + 'px' });
+  hudBtns.style.setProperty('--b', b + 'px');
+  hudBtns.classList.toggle('light', !!light);
+  hudBtns.classList.add('show');
+}
 
 // ---------- game state ----------
 const sky = { x: skyMaxX, y: 0, dx: 0, dy: 0 };
@@ -242,7 +301,7 @@ const game = {
   startX: 0, startY: 0
 };
 const LH = { levelscore: 0, numberOfBallsLeft: 0, numberOfBallsVanished: 0, gravity: 0, grabbedBallLost: false,
-             levelStart: 0, levelClick: 0, loser: false };
+             levelStart: 0, levelClick: 0, loser: false, swoop: false };
 const hud = { show: false, level: '', time: '', count: '', levelscore: '0', score: '0' };
 let balls = [];
 let texts = {};             // on-screen message boxes, keyed by name
@@ -261,6 +320,8 @@ function initializeInterstitialScreen() {
     hud.count = levelNumBalls[game.game_level] + ' (' + levelNumBallsToProgress[game.game_level] + ')';
     hud.level = String(game.game_level);
   }
+  hud.time = String(levelTimeOut[game.game_level]);
+  hud.show = true;                              // score row visible from the first "place your marble" screen
   let msg;
   if (game.progressLevel && game.game_level > 1) msg = 'Success! Click for\nthe next level!';
   else if (game.progressLevel && game.game_level === 1) msg = 'Place your marble in\nthe pan and click to start!';
@@ -317,7 +378,7 @@ function initializeLevel() {
   LH.grabbedBallLost = false;
   hud.show = true; hud.level = String(game.game_level); hud.levelscore = String(LH.levelscore);
   initializeTheBalls();
-  LH.levelscore = 0; LH.numberOfBallsVanished = 0; LH.loser = false;
+  LH.levelscore = 0; LH.numberOfBallsVanished = 0; LH.loser = false; LH.swoop = false;
   hud.score = String(game.score);
   game.eventState = 11;
 }
@@ -337,19 +398,32 @@ function runLevel(now) {
     hud.score = String(game.score);
   }
   hud.count = LH.numberOfBallsLeft + ' (' + levelNumBallsToProgress[L] + ')';
+  if (!LH.swoop && !LH.grabbedBallLost && LH.numberOfBallsLeft < levelNumBallsToProgress[L]) startSwoop();
+  if (LH.swoop) {                                // level lost: everything, marble included, swoops down the hole
+    hud.time = '0'; hud.count = LH.keptAtSwoop + ' (' + levelNumBallsToProgress[L] + ')';
+    if (balls.every(b => b.vanished)) { LH.numberOfBallsLeft = LH.keptAtSwoop; game.progressLevel = false; game.eventState = 20; }
+    return;
+  }
   if (LH.numberOfBallsVanished === levelNumBalls[L] || left <= 0) {
     game.progressLevel = !(LH.grabbedBallLost || LH.numberOfBallsLeft < levelNumBallsToProgress[L]);
     game.eventState = 20;
   }
 }
 
+function startSwoop() {
+  LH.swoop = true; LH.keptAtSwoop = LH.numberOfBallsLeft; LH.gravity = drainingGravity; LH.levelscore = 0; LH.loser = true;
+  hud.levelscore = '0';
+  const m = balls[0];
+  if (m && m.grabbed && !m.falling) { m.grabbed = false; m.dx = m.x - m.lastx; m.dy = m.y - m.lasty; }
+}
+
 function resetLevel() {
   balls = [];
   hud.levelscore = String(LH.levelscore);
   game.score += LH.levelscore; if (game.score < 0) game.score = 0;
-  hud.score = String(game.score); hud.time = '20'; hud.count = ''; hud.levelscore = '0'; LH.loser = false;
+  hud.score = String(game.score); hud.count = ''; hud.levelscore = '0'; LH.loser = false;
   if (LH.levelscore > 0) play('640', 100);
-  if (game.game_level <= 2 && LH.levelscore === 0 && !game.hintgiven) {
+  if (game.game_level <= 5 && LH.levelscore === 0 && !game.hintgiven) {
     texts.hint = { kind: 'hint', text: 'Hint: Take It Easy!' };
     game.hintgiven = true;
   }
@@ -388,16 +462,17 @@ function stepBall(b) {
     b.dx = b.x - b.lastx; b.dy = b.y - b.lasty;
   }
   let click = 0;
-  if (!(b.x > panMinX)) { b.x = panMinX; if (b.dx < 0) { b.dx = -b.dx; click = b.dx; } }
-  if (!(b.x < panMaxX)) { b.x = panMaxX; if (b.dx > 0) { b.dx = -b.dx; click = -b.dx; } }
-  if (!(b.y > panMinY)) { b.y = panMinY; if (b.dy < 0) { b.dy = -b.dy; click = b.dy; } }
-  if (!(b.y < panMaxY)) { b.y = panMaxY; if (b.dy > 0) { b.dy = -b.dy; click = -b.dy; } }
+  const e = tiltActive() && !b.grabbed ? TILT_WALL_BOUNCE : 1;   // original game: perfectly elastic walls
+  if (!(b.x > panMinX)) { b.x = panMinX; if (b.dx < 0) { b.dx = -b.dx * e; click = b.dx; } }
+  if (!(b.x < panMaxX)) { b.x = panMaxX; if (b.dx > 0) { b.dx = -b.dx * e; click = -b.dx; } }
+  if (!(b.y > panMinY)) { b.y = panMinY; if (b.dy < 0) { b.dy = -b.dy * e; click = b.dy; } }
+  if (!(b.y < panMaxY)) { b.y = panMaxY; if (b.dy > 0) { b.dy = -b.dy * e; click = -b.dy; } }
   if (click > 0 && b.ind !== 0) play('clank' + (rnd(3) + 1), click);
 
   if (!b.falling && (b.x - panCenterX) ** 2 + (b.y - panCenterY) ** 2 < holeRadiusSquared) {
     b.falling = true;
     if (b.ind !== 0) LH.numberOfBallsLeft--;
-    else { LH.grabbedBallLost = true; LH.gravity = drainingGravity; }
+    else if (!LH.swoop) { LH.grabbedBallLost = true; LH.gravity = drainingGravity; }
     play('whoosh' + (rnd(3) + 1), 30);
   }
 
@@ -438,8 +513,14 @@ function stepBall(b) {
     b.dy -= dy / d3 * 1000 * LH.gravity;
     const [tx, ty] = tiltAccel();
     b.dx += tx; b.dy += ty;
+    let cap = maxSpeed;
+    if (tiltActive()) {
+      cap = TILT_MAX_SPEED;
+      const v = Math.hypot(b.dx, b.dy);
+      if (v > 0) { const k = Math.max(0, v - TILT_ROLL_RESIST) / v; b.dx *= k; b.dy *= k; }
+    }
     const sp = b.dx * b.dx + b.dy * b.dy;
-    if (sp > maxSpeedSquared) { const s = Math.sqrt(sp); b.dx = b.dx / s * maxSpeed; b.dy = b.dy / s * maxSpeed; }
+    if (sp > cap * cap) { const s = Math.sqrt(sp); b.dx = b.dx / s * cap; b.dy = b.dy / s * cap; }
   }
   if (b.grabbed && !b.falling) { b.lastx = b.x; b.lasty = b.y; }
   else { b.x += b.dx; b.y += b.dy; }
@@ -496,12 +577,24 @@ function drawIntro() {     // intro always upright, the whole 700x570 frame fitt
   ctx.restore();
 }
 
+let goldImg = null;
+function goldMarble() {               // the marble image tinted gold, made once
+  if (goldImg || !IMG.marble.naturalWidth) return goldImg || IMG.marble;
+  const c = document.createElement('canvas'), w = IMG.marble.naturalWidth, h = IMG.marble.naturalHeight;
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.drawImage(IMG.marble, 0, 0);
+  g.globalCompositeOperation = 'multiply'; g.fillStyle = '#ffc93c'; g.fillRect(0, 0, w, h);
+  g.globalCompositeOperation = 'screen'; g.fillStyle = 'rgba(120,80,0,0.35)'; g.fillRect(0, 0, w, h);
+  g.globalCompositeOperation = 'destination-in'; g.drawImage(IMG.marble, 0, 0);   // keep the marble's round shape
+  return goldImg = c;
+}
 function drawMarble(x, y, sc, glow) {
   const s = 40 * sc / 100;
   if (s < 0.05) return;
-  if (glow === 'red') {
-    ctx.save(); ctx.shadowColor = 'rgba(204,0,0,0.9)'; ctx.shadowBlur = 10 * scale * dpr;
-    ctx.drawImage(IMG.marble, x - s / 2, y - s / 2, s, s); ctx.drawImage(IMG.marble, x - s / 2, y - s / 2, s, s);
+  if (glow === 'red') {               // the player's ball: gold, with a soft gold glow (was a red halo)
+    ctx.save(); ctx.shadowColor = 'rgba(255,200,60,0.85)'; ctx.shadowBlur = 8 * scale * dpr;
+    ctx.drawImage(goldMarble(), x - s / 2, y - s / 2, s, s);
     ctx.restore();
   } else if (glow === 'dull') {
     ctx.save(); ctx.globalAlpha = 0.55; ctx.drawImage(IMG.marble, x - s / 2, y - s / 2, s, s); ctx.restore();
@@ -554,7 +647,6 @@ function rectToScreen(x0, y0, x1, y1) {
   const [ax, ay] = toScreen(x0, y0), [bx, by] = toScreen(x1, y1);
   return [Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)];
 }
-function soundLabel() { return (isTouch ? 'tap here to' : 'press <space> to') + '\n turn sound ' + (SoundOnQ ? 'off' : 'on'); }
 const hudCols = () => [['level', hud.level], ['time left', hud.time], ['balls left', hud.count],
                        ['level score', hud.levelscore], ['total score', hud.score]];
 
@@ -574,29 +666,27 @@ function drawHudAndSound() {   // tray upright: drawn in tray coordinates, on th
       else lines(val, xs[i], 28, 22, 24);
     }
   });
-  if (compact) { lines(soundLabel(), 560, V.y + 4, 11, 13, '#a9c9c3'); soundRect = rectToScreen(470, V.y, V.x + V.w, panMinY - 2); }
-  else { lines(soundLabel(), 601, 17, 12, 14); soundRect = rectToScreen(505, 8, 697, 50); }
+  if (compact) placeHudButtons(rectToScreen(470, V.y, V.x + V.w, panMinY - 2), false);
+  else placeHudButtons(rectToScreen(505, 8, 697, 50), true);
 }
 
 function drawHudAndSoundTurned() {   // tray turned: score line above the tray, sound note below it, in screen px
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const bw = V.h * scale, bh = V.w * scale;
+  const btnW = 34 + 16, rowW = Math.max(bw - btnW, bw * 0.7);   // buttons at the row's right end
   if (hud.show) hudCols().forEach(([label, val], i) => {
-    const cx = offX + bw * (i + 0.5) / 5;
+    const cx = offX + rowW * (i + 0.5) / 5;
     lines(label, cx, offY - 42, 12, 14, '#a9c9c3');
     if (label === 'level score' && LH.loser) { ctx.font = 'bold 20px Arial'; ctx.fillStyle = '#ff6b5e'; ctx.fillText(val, cx, offY - 27); }
     else lines(val, cx, offY - 27, 20, 22, '#e6f0ec');
   });
-  const txt = soundLabel().replace('\n', ''), y = offY + bh + 8;
-  lines(txt, W / 2, y, 13, 15, '#a9c9c3');
-  const tw = ctx.measureText(txt).width;
-  soundRect = [W / 2 - tw / 2 - 12, y - 8, tw + 24, 32];
+  placeHudButtons([offX + rowW, offY - 44, bw - rowW, 40], false);
 }
 
 function draw() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, cv.width, cv.height);
-  if (game.eventState === -1) { soundRect = [0, 0, 0, 0]; drawIntro(); return; }
+  if (game.eventState === -1) { placeHudButtons(null); drawIntro(); return; }
   ctx.save();
   worldTransform();
   ctx.beginPath(); ctx.rect(V.x, V.y, V.w, V.h); ctx.clip();
