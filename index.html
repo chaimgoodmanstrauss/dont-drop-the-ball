@@ -399,9 +399,9 @@ function runLevel(now) {
   }
   hud.count = LH.numberOfBallsLeft + ' (' + levelNumBallsToProgress[L] + ')';
   if (!LH.swoop && !LH.grabbedBallLost && LH.numberOfBallsLeft < levelNumBallsToProgress[L]) startSwoop();
-  if (LH.swoop) {                                // level lost: everything, marble included, swoops down the hole
+  if (LH.swoop) {                                // level lost: the other balls swoop down the hole; the gold marble stays
     hud.time = '0'; hud.count = LH.keptAtSwoop + ' (' + levelNumBallsToProgress[L] + ')';
-    if (balls.every(b => b.vanished)) { LH.numberOfBallsLeft = LH.keptAtSwoop; game.progressLevel = false; game.eventState = 20; }
+    if (balls.every(b => b.vanished || b.ind === 0)) { LH.numberOfBallsLeft = LH.keptAtSwoop; game.progressLevel = false; game.eventState = 20; }
     return;
   }
   if (LH.numberOfBallsVanished === levelNumBalls[L] || left <= 0) {
@@ -412,9 +412,7 @@ function runLevel(now) {
 
 function startSwoop() {
   LH.swoop = true; LH.keptAtSwoop = LH.numberOfBallsLeft; LH.gravity = drainingGravity; LH.levelscore = 0; LH.loser = true;
-  hud.levelscore = '0';
-  const m = balls[0];
-  if (m && m.grabbed && !m.falling) { m.grabbed = false; m.dx = m.x - m.lastx; m.dy = m.y - m.lasty; }
+  hud.levelscore = '0';                         // the gold marble stays put, still under the player's control
 }
 
 function resetLevel() {
@@ -469,7 +467,7 @@ function stepBall(b) {
   if (!(b.y < panMaxY)) { b.y = panMaxY; if (b.dy > 0) { b.dy = -b.dy * e; click = -b.dy; } }
   if (click > 0 && b.ind !== 0) play('clank' + (rnd(3) + 1), click);
 
-  if (!b.falling && (b.x - panCenterX) ** 2 + (b.y - panCenterY) ** 2 < holeRadiusSquared) {
+  if (!b.falling && !(LH.swoop && b.ind === 0) && (b.x - panCenterX) ** 2 + (b.y - panCenterY) ** 2 < holeRadiusSquared) {
     b.falling = true;
     if (b.ind !== 0) LH.numberOfBallsLeft--;
     else if (!LH.swoop) { LH.grabbedBallLost = true; LH.gravity = drainingGravity; }
