@@ -684,7 +684,15 @@ function drawHudAndSoundTurned() {   // tray turned: score line above the tray, 
 function draw() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, cv.width, cv.height);
-  if (game.eventState === -1) { placeHudButtons(null); drawIntro(); return; }
+  const offPan = mouse.x < panMinX || mouse.x > panMaxX || mouse.y < panMinY || mouse.y > panMaxY;
+  const wantCursor = game.eventState === -1 || offPan ? 'default' : 'none';   // regular cursor off the pan
+  if (cv.style.cursor !== wantCursor) cv.style.cursor = wantCursor;
+  if (game.eventState === -1) {                  // intro: sound button in the frame's top-right corner
+    drawIntro();
+    const s = Math.min(W / backW, H / backH), ox = (W - backW * s) / 2, oy = (H - backH * s) / 2;
+    placeHudButtons([ox + backW * s - 56, oy + 8, 48, 44], true);
+    return;
+  }
   ctx.save();
   worldTransform();
   ctx.beginPath(); ctx.rect(V.x, V.y, V.w, V.h); ctx.clip();
@@ -699,7 +707,7 @@ function draw() {
     if (b.vanished) continue;
     drawMarble(b.x, b.y, b.scale, b.ind === 0 ? 'red' : null);
   }
-  if (placing) drawMarble(mouse.x, mouse.y, 100, inPan(mouse.x, mouse.y) ? 'red' : 'dull');
+  if (placing && !offPan) drawMarble(mouse.x, mouse.y, 100, inPan(mouse.x, mouse.y) ? 'red' : 'dull');
 }
 
 // ---------- main loop ----------
@@ -713,5 +721,6 @@ function frame(t) {
 }
 Promise.all(loads).then(() => requestAnimationFrame(frame));
 </script>
+<script src="https://chaimgoodmanstrauss.com/gallery-button.js" defer></script>
 </body>
 </html>
